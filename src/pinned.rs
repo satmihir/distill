@@ -1,9 +1,6 @@
+use crate::error::Error;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::fmt;
-use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
 
 /// TOTAL_BYTES bounds all facts together, as every conversation reads them.
@@ -78,44 +75,6 @@ pub struct Saved {
     pub fact: Fact,
     /// new is false when the same fact was pinned already and nothing changed.
     pub new: bool,
-}
-
-/// Error says why a call changed nothing, in words a model or a person can act on.
-#[derive(Debug)]
-pub enum Error {
-    Io(std::io::Error),
-    /// Store is a file this library did not write.
-    Store(String),
-    /// NotFound carries the ID that names no fact.
-    NotFound(String),
-    /// Full carries how many bytes the facts would have taken.
-    Full(usize),
-    /// Refused says what is wrong with the text.
-    Refused(String),
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Error::Io(error) => write!(f, "pinned memory: {error}"),
-            Error::Store(reason) => write!(f, "pinned memory cannot be read: {reason}"),
-            Error::NotFound(id) => write!(f, "no pinned fact has the ID {id}"),
-            Error::Full(bytes) => write!(
-                f,
-                "pinned memory is full: this would take {bytes} of {TOTAL_BYTES} bytes. Replace a \
-                 fact that matters less, or leave this one out."
-            ),
-            Error::Refused(reason) => f.write_str(reason),
-        }
-    }
-}
-
-impl std::error::Error for Error {}
-
-impl From<std::io::Error> for Error {
-    fn from(error: std::io::Error) -> Self {
-        Error::Io(error)
-    }
 }
 
 /// Pinned is the pinned memory in one folder, read afresh by every call.
@@ -228,45 +187,23 @@ impl Pinned {
     }
 
     fn read(&self) -> Result<File, Error> {
-        let bytes = match fs::read(self.dir.join("pinned.json")) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                return Ok(File {
-                    version: 1,
-                    next: 1,
-                    facts: Vec::new(),
-                })
-            }
-            Err(error) => return Err(error.into()),
-        };
-        let file: File =
-            serde_json::from_slice(&bytes).map_err(|error| Error::Store(error.to_string()))?;
+        let file = crate::file::read(&self.path())?.unwrap_or(File {
+            version: 1,
+            next: 1,
+            facts: Vec::new(),
+        });
         if file.version != 1 {
             return Err(Error::Store(format!("unknown version {}", file.version)));
         }
         Ok(file)
     }
 
-    /// Write replaces the file whole, so a crash leaves the old facts or the new ones.
     fn write(&self, file: &File) -> Result<(), Error> {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.dir)?;
-        let bytes =
-            serde_json::to_vec_pretty(file).map_err(|error| Error::Store(error.to_string()))?;
-        let fresh = self.dir.join("pinned.json.new");
-        let mut out = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&fresh)?;
-        out.write_all(&bytes)?;
-        out.sync_all()?;
-        fs::rename(&fresh, self.dir.join("pinned.json"))?;
-        fs::File::open(&self.dir)?.sync_all()?;
-        Ok(())
+        crate::file::write(&self.path(), file)
+    }
+
+    fn path(&self) -> PathBuf {
+        self.dir.join("pinned.json")
     }
 }
 
@@ -290,7 +227,7 @@ fn line(fact: &Fact) -> String {
 }
 
 /// Checked puts a fact on one line, so that its text cannot pass for another line of the list.
-fn checked(text: &str) -> Result<String, Error> {
+pub(crate) fn checked(text: &str) -> Result<String, Error> {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.is_empty() {
         return Err(Error::Refused("the fact is empty".into()));
