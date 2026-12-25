@@ -7,7 +7,7 @@ pub enum Error {
     Io(std::io::Error),
     /// Store is a file this library did not write.
     Store(String),
-    /// NotFound carries the ID that names no fact.
+    /// NotFound carries the ID that names no fact or note.
     NotFound(String),
     /// Full carries how many bytes the facts would have taken.
     Full(usize),
@@ -20,7 +20,7 @@ impl fmt::Display for Error {
         match self {
             Error::Io(error) => write!(f, "memory: {error}"),
             Error::Store(reason) => write!(f, "memory cannot be read: {reason}"),
-            Error::NotFound(id) => write!(f, "no pinned fact has the ID {id}"),
+            Error::NotFound(id) => write!(f, "nothing in memory has the ID {id}"),
             Error::Full(bytes) => write!(
                 f,
                 "pinned memory is full: this would take {bytes} of {TOTAL_BYTES} bytes. Replace a \

@@ -66,21 +66,21 @@ pub struct History {
     /// end is the length of the log.
     end: u64,
     /// entries has one for each line of the log. Its position is the turn's ID in the index.
-    entries: Vec<Entry>,
-    by_id: HashMap<String, usize>,
+    pub(crate) entries: Vec<Entry>,
+    pub(crate) by_id: HashMap<String, usize>,
     /// last has the latest entry of each session.
-    last: HashMap<String, usize>,
-    forgotten: HashSet<String>,
+    pub(crate) last: HashMap<String, usize>,
+    pub(crate) forgotten: HashSet<String>,
     index: LiveIndex,
-    vectors: Vectors,
+    pub(crate) vectors: Vectors,
     _lock: File,
 }
 
 /// Entry is where a turn's line is in the log. A forgotten turn's line is blank.
-struct Entry {
+pub(crate) struct Entry {
     offset: u64,
-    bytes: usize,
-    at_ms: i64,
+    pub bytes: usize,
+    pub at_ms: i64,
     forgotten: bool,
     /// before and after are the turns said next to this one in its session.
     before: Option<usize>,
@@ -281,7 +281,7 @@ impl History {
     }
 
     /// Lines_of gives where the turns of a session are in the log, but for forgotten ones.
-    fn lines_of(&self, session: &str) -> Vec<usize> {
+    pub(crate) fn lines_of(&self, session: &str) -> Vec<usize> {
         let first = self.last.get(session).copied();
         let chain = std::iter::successors(first, |at| self.entries[*at].before);
         let mut lines: Vec<usize> = chain.filter(|at| !self.entries[*at].forgotten).collect();
@@ -390,7 +390,7 @@ impl History {
         self.end += bytes as u64 + 1;
     }
 
-    fn read(&self, entry: &Entry) -> Result<Turn, Error> {
+    pub(crate) fn read(&self, entry: &Entry) -> Result<Turn, Error> {
         let mut line = vec![0; entry.bytes];
         self.log.read_exact_at(&mut line, entry.offset)?;
         serde_json::from_slice(&line).map_err(damaged)

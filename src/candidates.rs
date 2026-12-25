@@ -1,7 +1,7 @@
 use crate::error::Error;
 use crate::file::{read, write};
 use crate::history::Turn;
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -120,13 +120,7 @@ impl Candidates {
 
     /// Observe adds what a model found in a turn. A turn counts once, however often it is read.
     pub fn observe(&self, turn: &Turn, reply: &str) -> Result<(), Error> {
-        let object = reply
-            .find('{')
-            .zip(reply.rfind('}'))
-            .and_then(|(start, end)| reply.get(start..=end))
-            .unwrap_or("");
-        let observed: Observed = serde_json::from_str(object)
-            .map_err(|e| Error::Refused(format!("the observation is not as asked: {e}")))?;
+        let observed: Observed = answer(reply)?;
         let mut stored = self.load()?;
         let seen = |c: &Candidate| c.events.iter().any(|e| e.turn == turn.id);
         if stored.candidates.iter().any(seen) {
@@ -190,6 +184,17 @@ impl Candidates {
     fn save(&self, stored: &Stored) -> Result<(), Error> {
         write(&self.path, stored)
     }
+}
+
+/// Answer reads the JSON object in a model's reply, which may have words or a code fence around it.
+pub(crate) fn answer<T: DeserializeOwned>(reply: &str) -> Result<T, Error> {
+    let object = reply
+        .find('{')
+        .zip(reply.rfind('}'))
+        .and_then(|(start, end)| reply.get(start..=end))
+        .unwrap_or("");
+    serde_json::from_str(object)
+        .map_err(|e| Error::Refused(format!("the model's answer is not as asked: {e}")))
 }
 
 /// Mentions says whether a message shares a word of substance with a fact, so that a search for
