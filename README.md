@@ -94,7 +94,7 @@ among the best turns that fit a budget of tokens:
 | Words and meaning | 87.0% | 94.0% | 97.2% | 98.9% | 100.0% |
 
 The weights for words were chosen on half of these questions, and those for meaning on all of them.
-Chosen on one half and measured on the other, the average came out 0.4 points lower.
+Chosen on one half and measured on the other, the average came out 0.3 points lower.
 `examples/longmemeval.rs` measures both.
 
 ## Evidence for a pin

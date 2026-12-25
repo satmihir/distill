@@ -149,9 +149,8 @@ fn forgetting_a_turn_removes_its_vector() {
     assert!(row(1).iter().all(|byte| *byte == 0));
     drop(history);
 
-    // Forgetting that was cut short before the vector was reached.
+    // Forgetting that did not reach the vector is made up for.
     fs::write(&file, before).unwrap();
-    fs::write(dir.path().join("forgetting"), "").unwrap();
     History::open(dir.path()).unwrap();
     assert!(row(1).iter().all(|byte| *byte == 0));
 }

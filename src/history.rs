@@ -125,12 +125,13 @@ impl History {
             history.fill_index()?;
         }
         history.vectors.fit(history.entries.len())?;
-        if interrupted {
-            for (at, entry) in history.entries.iter().enumerate() {
-                if entry.forgotten {
-                    history.vectors.blank(at)?;
-                }
+        // A program from before there were vectors may have forgotten turns that have one.
+        for (at, entry) in history.entries.iter().enumerate() {
+            if entry.forgotten {
+                history.vectors.blank(at)?;
             }
+        }
+        if interrupted {
             history.vectors.sync()?;
             fs::remove_file(history.dir.join("forgetting"))?;
         }
