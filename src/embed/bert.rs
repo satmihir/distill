@@ -240,21 +240,27 @@ impl Panels {
     fn multiply(&self, left: &[f32]) -> Vec<f32> {
         let count = left.len() / self.rows;
         let mut out = vec![0.0; count * self.columns];
-        for (top, left) in left.chunks(ROWS * self.rows).enumerate() {
-            let out = &mut out[top * ROWS * self.columns..];
+        let mut top = 0;
+        while top < count {
+            // Blocks of three and four rows compile to code that is several times slower.
+            let rows = match count - top {
+                ROWS.. => ROWS,
+                2.. => 2,
+                _ => 1,
+            };
+            let left = &left[top * self.rows..][..rows * self.rows];
+            let out = &mut out[top * self.columns..];
             for (panel, right) in self.data.chunks_exact(self.rows * WIDE).enumerate() {
                 let first = panel * WIDE;
                 let wide = WIDE.min(self.columns - first);
                 let out = &mut out[first..];
-                match left.len() / self.rows {
-                    6 => self.block::<6>(left, right, wide, out),
-                    5 => self.block::<5>(left, right, wide, out),
-                    4 => self.block::<4>(left, right, wide, out),
-                    3 => self.block::<3>(left, right, wide, out),
+                match rows {
+                    ROWS => self.block::<ROWS>(left, right, wide, out),
                     2 => self.block::<2>(left, right, wide, out),
                     _ => self.block::<1>(left, right, wide, out),
                 }
             }
+            top += rows;
         }
         out
     }
