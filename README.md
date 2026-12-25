@@ -73,7 +73,7 @@ let search = distill::Search { meaning: Some(&meaning), ..search };
   `model.safetensors`. It was tried with
   [bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5), which is 133 MB and reads
   English. Distill runs it itself, on one processor core, and needs AVX2 and FMA on x86-64.
-- **Time.** On a Core i9-13900 a sentence takes about 25 ms and a long message up to 0.3 seconds.
+- **Time.** On a Core i9-13900 a sentence takes 10 to 20 ms and a long message up to 0.4 seconds.
   Embed in the background, and hold no lock on the history while you do.
 - **Ranking** then goes by nearness first and words second.
 - **What to search for.** The model is small, and a question is seldom near the remark that answers
