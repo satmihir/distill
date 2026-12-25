@@ -108,9 +108,36 @@ every conversation needs it. `Weighted` has weights set by hand, and `Repetition
 counts days. Scorers read only evidence, so a new one can be tried on all of it. The weights have not
 been tested on real conversations yet: show what they would pin before you let them.
 
-## Not here yet
+## Notes
 
-Notes made from past conversations in the background.
+Search finds what one or two turns say. "What are my hobbies?" is spread over many conversations, so
+notes gather it: short sentences by topic, each with the turns it rests on. A model writes them once a
+conversation has been quiet for 30 minutes.
+
+```rust
+let mut notes = distill::Notes::open("notes")?;
+while let Some(reading) = notes.next(&history, now_ms, day)? {
+    let reply = ask(distill::READ, &reading.question)?; // your model, without tools
+    notes.apply(&reading, &reply, &history)?;
+}
+let topics = notes.topics();
+let found = notes.search(&search)?;
+```
+
+- **What the code makes sure of.** A note rests on at least one turn of the user, so a reply alone
+  never becomes one. Text with something shaped like a key or token is not kept. The rest, such as
+  leaving out what the user pasted, is up to the model and its instructions.
+- **Notes change.** A note can replace others, to correct them or to say them in one sentence. A turn
+  that says a note again is added to it.
+- **Forgetting reaches notes.** Call `Notes::forget` after `History::forget`. Every note worded after
+  a forgotten turn goes, a note it had replaced returns, and other turns it rested on are read
+  again. What a model was shown while something in it was forgotten is not kept.
+- **A wrong note** is taken out with `remove`, and what was said stays.
+- **By meaning.** `Notes::embed` makes the vectors that notes lack, 10 to 20 ms each.
+- **The file** `notes.json` is the truth, and `search` beside it is made from it. To have everything
+  read anew, delete the folder.
+
+How good the notes are depends on the model, and has not been measured yet.
 
 ## Testing
 

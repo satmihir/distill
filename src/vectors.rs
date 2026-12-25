@@ -57,6 +57,14 @@ impl Vectors {
         Ok(self.file.set_len(end)?)
     }
 
+    /// Get gives the vector of a line, if it has one.
+    pub fn get(&self, line: usize) -> Option<Vector> {
+        self.row(line).map(|row| Vector {
+            model: self.model,
+            values: row.to_vec(),
+        })
+    }
+
     /// Has says whether a line has a vector.
     pub fn has(&self, line: usize) -> bool {
         self.row(line).is_some()
