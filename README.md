@@ -3,8 +3,9 @@
 Memory for AI assistants. A new conversation should already know who you are, what you are
 working on and what you have decided.
 
-Distill is a Rust library. It runs no model and makes no network requests: the program that uses
-it offers the tools to its model and puts the facts in front of each conversation.
+Distill is a Rust library. It makes no network requests: the program that uses it offers the tools
+to its model and puts the facts in front of each conversation. The one model it can run itself is a
+small one that embeds text, so that history can be searched by meaning.
 
 ## Pinned memory
 
@@ -32,13 +33,15 @@ a folder at a time, and it must not write from two threads at once.
 
 ## History
 
-History holds everything that was said, to be searched by its words. No model is needed.
+History holds everything that was said, to be searched by its words and, with an embedding model, by
+its meaning.
 
 ```rust
 let mut history = distill::History::open("history")?;
 history.add(&turns)?; // a turn that is there already is skipped
 let found = history.search(&distill::Search {
     query: "which boat did we choose",
+    meaning: None,
     since_ms: None,
     until_ms: None,
     except: Some("this conversation"),
@@ -50,19 +53,49 @@ history.forget(&ids)?;
 - **Ranking.** Turns are ranked by BM25 over stemmed words. A turn also gains from a match right
   before or after it, and from being said by the one the question asks about.
 - **Forgetting is real.** A forgotten turn's words are overwritten in the log and leave the index
-  files. Only its ID is kept, so that adding it again does nothing. Copies made by backups or by the
-  disk itself are out of reach.
+  files, and its vector is overwritten too. Only its ID is kept, so that adding it again does
+  nothing. Copies made by backups or by the disk itself are out of reach.
 - **The log is the truth.** `turns.jsonl` has a line for each turn, and the index is made again from
   it if the two disagree. One process at a time can have a history open.
+
+### By meaning
+
+```rust
+let embedder = distill::Embedder::open("bge-small-en-v1.5")?;
+for turn in history.unembedded(&embedder, 100)? {
+    history.embed(&turn.id, &embedder.vector(&turn.text))?;
+}
+let meaning = embedder.vector("We went with the smaller boat");
+let search = distill::Search { meaning: Some(&meaning), ..search };
+```
+
+- **The model** is a BERT in a folder with its `config.json`, `tokenizer.json` and
+  `model.safetensors`. It was tried with
+  [bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5), which is 133 MB and reads
+  English. Distill runs it itself, on one processor core, and needs AVX2 and FMA on x86-64.
+- **Time.** On a Core i9-13900 a sentence takes about 25 ms and a long message up to 0.3 seconds.
+  Embed in the background, and hold no lock on the history while you do.
+- **Ranking** then goes by nearness first and words second.
+- **What to search for.** The model is small, and a question is seldom near the remark that answers
+  it. Search for what somebody might have said instead: not "What are my favorite bands?" but "I got
+  tickets to see them live".
+- **Vectors** take 1.5 KB a turn, in the file `vectors` and in memory. Every search compares all of
+  them, which takes well under a millisecond for 6,000 turns. Opening the history with another model
+  makes them again.
+
+### How well it finds things
 
 On the 470 questions of LongMemEval_S that have an answer, this is how often all the evidence was
 among the best turns that fit a budget of tokens:
 
-| 1,000 | 2,000 | 4,000 | 8,000 | 16,000 |
-|---|---|---|---|---|
-| 80.6% | 87.9% | 93.2% | 96.4% | 97.7% |
+| | 1,000 | 2,000 | 4,000 | 8,000 | 16,000 |
+|---|---|---|---|---|---|
+| Words | 80.6% | 87.9% | 93.2% | 96.4% | 97.7% |
+| Words and meaning | 87.0% | 94.0% | 97.2% | 98.9% | 100.0% |
 
-The ranking weights were chosen on half of these questions. `examples/longmemeval.rs` measures it.
+The weights for words were chosen on half of these questions, and those for meaning on all of them.
+Chosen on one half and measured on the other, the average came out 0.3 points lower.
+`examples/longmemeval.rs` measures both.
 
 ## Evidence for a pin
 
@@ -77,7 +110,7 @@ been tested on real conversations yet: show what they would pin before you let t
 
 ## Not here yet
 
-Search by meaning, and notes made from past conversations in the background.
+Notes made from past conversations in the background.
 
 ## Testing
 
@@ -85,4 +118,4 @@ Search by meaning, and notes made from past conversations in the background.
 cargo fmt --check && cargo test --locked
 ```
 
-The tests run offline.
+The tests run offline. `tests/model` is a tiny model with random weights.

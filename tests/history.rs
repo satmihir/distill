@@ -50,6 +50,7 @@ fn chats() -> Vec<Turn> {
 fn all(query: &str) -> Search<'_> {
     Search {
         query,
+        meaning: None,
         since_ms: None,
         until_ms: None,
         except: None,
