@@ -1,6 +1,8 @@
+use crate::embed::{Embedder, Vector};
 use crate::error::Error;
 use crate::index::{Dates, LiveIndex};
 use crate::rank;
+use crate::vectors::Vectors;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, DirBuilder, File, OpenOptions};
@@ -8,7 +10,8 @@ use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-/// CANDIDATES is how many turns the index offers for ranking, whatever the size of the history.
+/// CANDIDATES is how many turns are ranked for their words, and how many for their meaning, whatever
+/// the size of the history.
 const CANDIDATES: usize = 600;
 
 /// Role says who a turn's words are.
@@ -31,10 +34,13 @@ pub struct Turn {
     pub text: String,
 }
 
-/// Search says what to look for. Without a query it finds nothing.
+/// Search says what to look for. Without a query and a meaning it finds nothing.
 #[derive(Clone, Copy, Debug)]
 pub struct Search<'a> {
     pub query: &'a str,
+    /// meaning is the query's vector, to also find turns that say it in other words. It adds nothing
+    /// if the turns have no vectors of its model.
+    pub meaning: Option<&'a Vector>,
     /// since_ms and until_ms bound when a turn was said, both ends included.
     pub since_ms: Option<i64>,
     pub until_ms: Option<i64>,
@@ -53,7 +59,7 @@ pub struct Found {
 /// History is everything that was said, in one folder that one History at a time has open.
 ///
 /// `turns.jsonl` is the truth and has a line for each turn. The index is made from it, and is made
-/// again whenever the two disagree.
+/// again whenever the two disagree. `vectors` has what an Embedder made of the turns.
 pub struct History {
     dir: PathBuf,
     log: File,
@@ -66,6 +72,7 @@ pub struct History {
     last: HashMap<String, usize>,
     forgotten: HashSet<String>,
     index: LiveIndex,
+    vectors: Vectors,
     _lock: File,
 }
 
@@ -73,6 +80,7 @@ pub struct History {
 struct Entry {
     offset: u64,
     bytes: usize,
+    at_ms: i64,
     forgotten: bool,
     /// before and after are the turns said next to this one in its session.
     before: Option<usize>,
@@ -92,6 +100,7 @@ impl History {
             .read(true)
             .write(true)
             .open(dir.join("turns.jsonl"))?;
+        let vectors = private().read(true).write(true).open(dir.join("vectors"))?;
         let forgotten = lines(&dir.join("forgotten"))?;
         let interrupted = dir.join("forgetting").exists();
         let mut history = History {
@@ -100,6 +109,7 @@ impl History {
                 // A damaged index holds nothing that the log does not.
                 Err(_) => open_index(&dir, true)?,
             },
+            vectors: Vectors::open(vectors)?,
             dir,
             log,
             end: 0,
@@ -114,7 +124,14 @@ impl History {
             history.index = open_index(&history.dir, true)?;
             history.fill_index()?;
         }
+        history.vectors.fit(history.entries.len())?;
         if interrupted {
+            for (at, entry) in history.entries.iter().enumerate() {
+                if entry.forgotten {
+                    history.vectors.blank(at)?;
+                }
+            }
+            history.vectors.sync()?;
             fs::remove_file(history.dir.join("forgetting"))?;
         }
         Ok(history)
@@ -177,6 +194,26 @@ impl History {
         Ok(turns.len())
     }
 
+    /// Unembedded gives the latest turns that `embedder` made no vector of yet, at most `limit`.
+    pub fn unembedded(&self, embedder: &Embedder, limit: usize) -> Result<Vec<Turn>, Error> {
+        let known = self.vectors.of(embedder.model());
+        let entries = self.entries.iter().enumerate().rev();
+        entries
+            .filter(|(at, entry)| !entry.forgotten && !(known && self.vectors.has(*at)))
+            .take(limit)
+            .map(|(_, entry)| self.read(entry))
+            .collect()
+    }
+
+    /// Embed keeps the vector of a turn's text, unless the turn was forgotten in the meantime. The
+    /// vectors of another model are dropped.
+    pub fn embed(&mut self, id: &str, vector: &Vector) -> Result<(), Error> {
+        match self.by_id.get(id) {
+            Some(&at) => self.vectors.set(at, vector),
+            None => Ok(()),
+        }
+    }
+
     /// Search gives the turns that bear most on the query, best first.
     pub fn search(&mut self, search: &Search) -> Result<Vec<Found>, Error> {
         // The index has a query language of its own, which plain words do not touch.
@@ -189,44 +226,66 @@ impl History {
             from: search.since_ms.unwrap_or(i64::MIN),
             to: search.until_ms.unwrap_or(i64::MAX),
         };
+        let except = search.except.map(|session| self.lines_of(session));
+        let except: HashSet<usize> = except.into_iter().flatten().collect();
         let mut scores = HashMap::new();
         for hit in self.index.top(&words.join(" "), CANDIDATES, dates)? {
             let at = hit.id.parse::<usize>().map_err(damaged)?;
-            scores.insert(at, hit.score);
+            if !except.contains(&at) {
+                scores.insert(at, hit.score);
+            }
         }
+        let nearness: HashMap<usize, f32> = match search.meaning {
+            Some(meaning) => (0..self.entries.len())
+                .filter(|at| !except.contains(at))
+                .filter(|at| (dates.from..=dates.to).contains(&self.entries[*at].at_ms))
+                .filter_map(|at| Some((at, self.vectors.nearness(meaning, at)?)))
+                .collect(),
+            None => HashMap::new(),
+        };
+        let mut nearest: Vec<usize> = nearness.keys().copied().collect();
+        nearest.sort_by(|a, b| nearness[b].total_cmp(&nearness[a]).then(a.cmp(b)));
+        let span = nearest
+            .first()
+            .zip(nearest.last())
+            .map(|(most, least)| (nearness[least], nearness[most]));
+        nearest.truncate(CANDIDATES);
+        nearest.extend(scores.keys());
         let mut candidates = Vec::new();
-        for (&at, &score) in &scores {
+        for at in nearest.into_iter().collect::<HashSet<usize>>() {
             let entry = self.entries.get(at).ok_or_else(|| damaged("the index"))?;
             let near =
                 |at: Option<usize>| at.and_then(|at| scores.get(&at)).copied().unwrap_or(0.0);
             candidates.push(rank::Candidate {
                 turn: self.read(entry)?,
-                words: score,
+                words: near(Some(at)),
                 before: near(entry.before),
                 after: near(entry.after),
+                nearness: nearness.get(&at).copied(),
             });
         }
-        candidates.retain(|candidate| Some(candidate.turn.session.as_str()) != search.except);
-        let mut found = rank::order(search.query, candidates);
+        let mut found = match span {
+            Some((least, most)) => rank::by_meaning(search.query, candidates, least, most),
+            None => rank::by_words(search.query, candidates),
+        };
         found.truncate(search.limit);
         Ok(found)
     }
 
     /// Session gives the IDs of the turns of one session.
     pub fn session(&self, session: &str) -> Vec<String> {
-        let mut ids = Vec::new();
-        let mut next = self.last.get(session).copied();
-        while let Some(at) = next {
-            let entry = &self.entries[at];
-            if !entry.forgotten {
-                if let Ok(turn) = self.read(entry) {
-                    ids.push(turn.id);
-                }
-            }
-            next = entry.before;
-        }
-        ids.reverse();
-        ids
+        let lines = self.lines_of(session).into_iter();
+        let turns = lines.filter_map(|at| self.read(&self.entries[at]).ok());
+        turns.map(|turn| turn.id).collect()
+    }
+
+    /// Lines_of gives where the turns of a session are in the log, but for forgotten ones.
+    fn lines_of(&self, session: &str) -> Vec<usize> {
+        let first = self.last.get(session).copied();
+        let chain = std::iter::successors(first, |at| self.entries[*at].before);
+        let mut lines: Vec<usize> = chain.filter(|at| !self.entries[*at].forgotten).collect();
+        lines.reverse();
+        lines
     }
 
     /// Forget removes turns, leaving none of their words in the folder, and says how many it had.
@@ -255,11 +314,13 @@ impl History {
                 continue;
             };
             blank(&self.log, &self.entries[at])?;
+            self.vectors.blank(at)?;
             self.entries[at].forgotten = true;
             self.index.delete(&at.to_string())?;
             had += 1;
         }
         self.log.sync_data()?;
+        self.vectors.sync()?;
         self.index.purge()?;
         fs::remove_file(marker)?;
         Ok(had)
@@ -308,6 +369,7 @@ impl History {
     fn note(&mut self, turn: &Turn, bytes: usize) {
         let at = self.entries.len();
         self.push(bytes, false);
+        self.entries[at].at_ms = turn.at_ms;
         self.by_id.insert(turn.id.clone(), at);
         if let Some(before) = self.last.insert(turn.session.clone(), at) {
             self.entries[before].after = Some(at);
@@ -319,6 +381,7 @@ impl History {
         self.entries.push(Entry {
             offset: self.end,
             bytes,
+            at_ms: 0,
             forgotten,
             before: None,
             after: None,

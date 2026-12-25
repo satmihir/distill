@@ -1,10 +1,11 @@
 //! Measures search on LongMemEval: how often all evidence for a question is among the best turns
 //! that fit a budget of tokens. It needs `longmemeval_s_cleaned.json` from
-//! https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned and calls no model.
+//! https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned. With the folder of an embedding
+//! model it searches by meaning too, and takes hours to embed the turns.
 //!
-//!     cargo run --release --example longmemeval -- FILE
+//!     cargo run --release --example longmemeval -- FILE [MODEL]
 
-use distill::{History, Role, Search, Turn};
+use distill::{Embedder, History, Role, Search, Turn};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -12,7 +13,6 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const BUDGETS: [usize; 5] = [1_000, 2_000, 4_000, 8_000, 16_000];
-const THREADS: usize = 4;
 
 #[derive(Deserialize)]
 struct Question {
@@ -40,13 +40,19 @@ struct Outcome {
 fn main() {
     let path = std::env::args().nth(1).expect("name the dataset's file");
     let questions: Vec<Question> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let model = std::env::args().nth(2);
+    let embedder = model.map(|dir| Embedder::open(dir).unwrap());
+    let threads = std::thread::available_parallelism().unwrap().get();
     let next = AtomicUsize::new(0);
     let outcomes = Mutex::new(Vec::new());
     std::thread::scope(|scope| {
-        for _ in 0..THREADS {
+        for _ in 0..threads {
             scope.spawn(|| {
                 while let Some(question) = questions.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    outcomes.lock().unwrap().extend(ask(question));
+                    outcomes
+                        .lock()
+                        .unwrap()
+                        .extend(ask(question, embedder.as_ref()));
                 }
             });
         }
@@ -55,7 +61,7 @@ fn main() {
 }
 
 /// Ask is None for a question without evidence, whose right answer is that there is none.
-fn ask(question: &Question) -> Option<Outcome> {
+fn ask(question: &Question, embedder: Option<&Embedder>) -> Option<Outcome> {
     let mut turns = Vec::new();
     let mut evidence = HashSet::new();
     for (s, session) in question.haystack_sessions.iter().enumerate() {
@@ -79,10 +85,19 @@ fn ask(question: &Question) -> Option<Outcome> {
     let dir = tempfile::tempdir().unwrap();
     let mut history = History::open(dir.path()).unwrap();
     history.add(&turns).unwrap();
+    for turn in &turns {
+        if let Some(embedder) = embedder {
+            history
+                .embed(&turn.id, &embedder.vector(&turn.text))
+                .unwrap();
+        }
+    }
     let start = Instant::now();
+    let meaning = embedder.map(|embedder| embedder.vector(&question.question));
     let found = history
         .search(&Search {
             query: &question.question,
+            meaning: meaning.as_ref(),
             since_ms: None,
             until_ms: None,
             except: None,
