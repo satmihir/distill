@@ -31,10 +31,13 @@ pub const READ: &str = r#"You keep notes about a user from their chats with an a
 Reply with one JSON object and nothing else:
 {"notes":[{"note":"...","topic":"...","from":[n],"replaces":[ids]}],"again":[{"note":id,"from":[n]}]}
 
-What to note: what the user says or clearly shows about themselves, the people and things in their life, what they like and do, what they are working on, what they decided and why, and what happened. Much of it is said in passing, while asking for something else. Many chats have nothing to note, and then both lists are empty.
+What to note: what the user says or clearly shows about themselves, where they live, the people and things in their life, what they like and do, what they are working on, what they decided and why, and what happened. Much of it is said in passing, while asking for something else. A note has to be worth knowing in a different chat months from now. What happened in their life is, such as an injury, a trip or something they finished, and so are small things about people close to them, such as what a child of theirs says and does. Many chats have nothing like that, and then both lists are empty.
 
 What to leave out:
-- What a question seems to say about the user. Asking about something is not liking it, having it or believing it. If they keep returning to a subject, note only that they asked about it.
+- What a question seems to say about the user. Asking about something, even many times, is not liking it, having it or believing it, and the question may be someone else's, such as a child's. Do not note that they asked.
+- What they asked for this once: to make, change, fix or look up something, to start or approve a piece of work, and how that went.
+- The steps and details of a longer piece of work, such as the scenes of a story or the parts of a picture. Note once what the work is, and then only what the user wants in all of it or decided about how it is to be from now on.
+- What a kept note already says, or says more exactly.
 - General knowledge, and what the assistant said, unless the user took it up.
 - Text they pasted or shared, such as an email, article, code or a story they write, even where it speaks of "the user" or "I".
 - Passwords, keys and other secrets.
