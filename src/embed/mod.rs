@@ -14,15 +14,6 @@ use words::Words;
 pub struct Embedder {
     words: Words,
     bert: Bert,
-    model: u64,
-}
-
-/// Vector says where a text's meaning lies. It has length 1, and compares only with vectors of the
-/// same model.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Vector {
-    pub(crate) model: u64,
-    pub(crate) values: Vec<f32>,
 }
 
 /// Shape is what `config.json` says of a model.
@@ -53,21 +44,14 @@ impl Embedder {
         Ok(Embedder {
             words: Words::open(&dir.join("tokenizer.json"), bert.known())?,
             bert,
-            model: weights.id(),
         })
     }
 
-    /// Model tells this model from others by its numbers.
-    pub(crate) fn model(&self) -> u64 {
-        self.model
-    }
-
-    /// Vector embeds a text. Of a long one it reads the beginning, about 2,000 characters.
-    pub fn vector(&self, text: &str) -> Vector {
-        let tokens = self.words.tokens(text, self.bert.longest());
-        Vector {
-            model: self.model,
-            values: self.bert.run(&tokens),
-        }
+    /// Vectors embeds each text, as a History asks of its caller. Of a long text it reads the
+    /// beginning, about 2,000 characters.
+    pub fn vectors(&self, texts: &[&str]) -> Vec<Vec<f32>> {
+        let longest = self.bert.longest();
+        let vector = |text: &&str| self.bert.run(&self.words.tokens(text, longest));
+        texts.iter().map(vector).collect()
     }
 }

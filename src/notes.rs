@@ -1,6 +1,5 @@
-use crate::embed::Embedder;
 use crate::error::Error;
-use crate::history::{History, Role, Search, Turn};
+use crate::history::{Embed, History, Role, Search, Turn};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -57,7 +56,8 @@ pub struct Topic {
 
 /// Notes is what a model noted from a History, in one folder that one Notes at a time has open.
 ///
-/// `notes.json` is the truth. `search` is made from it, a History with a turn for each note.
+/// `notes.json` is the truth. `search` is made from it, a History with a turn for each note, and
+/// is filled when a search has a model to embed the new ones with.
 pub struct Notes {
     path: PathBuf,
     pub(crate) stored: Stored,
@@ -84,7 +84,7 @@ impl Notes {
             stored: crate::file::read(&path)?.unwrap_or_default(),
             path,
         };
-        notes.fit_search()?;
+        notes.drop_gone()?;
         Ok(notes)
     }
 
@@ -111,38 +111,40 @@ impl Notes {
         topics
     }
 
-    /// Search gives the notes that bear most on a query, best first. Its dates are those of when a
-    /// note was last said, and `except` leaves out notes that rest on that session alone.
-    pub fn search(&mut self, search: &Search) -> Result<Vec<Note>, Error> {
-        let found = self.search.search(&Search {
+    /// Search gives the notes that bear most on a query, best first, within the search's hits and
+    /// room. Its dates are those of when a note was last said, and `except` leaves out notes that
+    /// rest on that session alone.
+    pub fn search(&mut self, search: &Search, embed: Embed) -> Result<Vec<Note>, Error> {
+        self.fill(&mut *embed)?;
+        let all = Search {
             since_ms: None,
             until_ms: None,
             except: None,
-            limit: usize::MAX,
+            hits: usize::MAX,
+            room: usize::MAX,
             ..*search
-        })?;
+        };
+        let found = self.search.search(&all, embed, None)?;
         let notes: HashMap<&str, &Note> = self.current().map(|n| (n.id.as_str(), n)).collect();
         let dates = search.since_ms.unwrap_or(i64::MIN)..=search.until_ms.unwrap_or(i64::MAX);
         let elsewhere = |note: &Note| {
             note.said()
                 .any(|s| Some(s.session.as_str()) != search.except)
         };
+        let mut room = search.room;
+        let fits = |note: &&Note| {
+            let left = room.checked_sub(note.text.chars().count().div_ceil(4));
+            room = left.unwrap_or(0);
+            left.is_some()
+        };
         Ok(found
             .iter()
-            .filter_map(|found| notes.get(found.turn.id.as_str()).copied())
+            .filter_map(|found| notes.get(found.id.as_str()).copied())
             .filter(|note| dates.contains(&note.at_ms()) && elsewhere(note))
-            .take(search.limit)
+            .take(search.hits)
+            .take_while(fits)
             .cloned()
             .collect())
-    }
-
-    /// Embed makes the vectors that notes still lack, to find them by meaning. A note takes as long
-    /// as a sentence.
-    pub fn embed(&mut self, embedder: &Embedder) -> Result<(), Error> {
-        for note in self.search.unembedded(embedder, usize::MAX)? {
-            self.search.embed(&note.id, &embedder.vector(&note.text))?;
-        }
-        Ok(())
     }
 
     /// Remove deletes a note that is wrong, and those it replaced. What was said stays read, so the
@@ -168,7 +170,7 @@ impl Notes {
     /// `History::forget`, and after opening, in case the last one was cut short. A note that a
     /// removed one had replaced returns, and turns left without a note are read again.
     pub fn forget(&mut self, history: &History) -> Result<(), Error> {
-        let gone = |said: &Said| history.forgotten.contains(&said.turn);
+        let gone = |said: &Said| history.forgotten(&said.turn);
         let mut stored = self.stored.clone();
         let (removed, mut kept): (Vec<Note>, Vec<Note>) = stored
             .notes
@@ -190,9 +192,7 @@ impl Notes {
                 .filter(|said| !noted.contains(said.turn.as_str()))
                 .map(|said| said.turn.clone()),
         );
-        stored
-            .unread
-            .retain(|turn| !history.forgotten.contains(turn));
+        stored.unread.retain(|turn| !history.forgotten(turn));
         stored.notes = kept;
         if stored == self.stored {
             return Ok(());
@@ -207,33 +207,36 @@ impl Notes {
     pub(crate) fn save(&mut self, stored: Stored) -> Result<(), Error> {
         crate::file::write(&self.path, &stored)?;
         self.stored = stored;
-        self.fit_search()
+        self.drop_gone()
     }
 
-    /// Fit_search makes `search` hold the notes there are. Replaced ones stay in it, as a History
-    /// takes back nothing it was told to forget.
-    fn fit_search(&mut self) -> Result<(), Error> {
+    /// Drop_gone takes out of `search` the notes that are no more. Replaced ones stay in it, as a
+    /// History takes back nothing it was told to forget.
+    fn drop_gone(&mut self) -> Result<(), Error> {
         let ids: HashSet<&str> = self.stored.notes.iter().map(|n| n.id.as_str()).collect();
-        let had = self.search.by_id.keys();
+        let had = self.search.turns().map(|turn| &turn.id);
         let gone: Vec<String> = had
             .filter(|id| !ids.contains(id.as_str()))
             .cloned()
             .collect();
         self.search.forget(&gone)?;
-        let turns: Vec<Turn> = self
-            .stored
-            .notes
-            .iter()
-            .map(|note| Turn {
-                id: note.id.clone(),
-                // Turns of one session help each other to be found, which notes should not.
-                session: note.id.clone(),
-                role: Role::User,
-                at_ms: note.at_ms(),
-                text: note.text.clone(),
-            })
-            .collect();
-        self.search.add(&turns)?;
+        Ok(())
+    }
+
+    /// Fill embeds the notes that no search has seen yet, so that the next search need not.
+    pub fn fill(&mut self, embed: Embed) -> Result<(), Error> {
+        let notes = self.stored.notes.iter();
+        // Turns of one session help each other to be found, which notes should not.
+        let turn = |n: &Note| Turn::said(&n.id, &n.id, Role::User, n.at_ms(), &n.text);
+        let turns: Vec<Turn> = notes.map(turn).collect();
+        self.search.store(&turns, &mut *embed)?;
+        // What was kept while the caller had no model is embedded once it has one.
+        let blank: Vec<Turn> = self.search.blank().into_iter().cloned().collect();
+        let blank: Vec<&Turn> = blank.iter().collect();
+        let anew = History::prepare(&blank, embed)?;
+        if !anew.is_blank() {
+            self.search.replace(anew)?;
+        }
         Ok(())
     }
 }

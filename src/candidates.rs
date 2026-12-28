@@ -138,7 +138,7 @@ impl Candidates {
                 Effect::Contradicts
             } else if observed.supports.contains(id) {
                 Effect::Supports
-            } else if observed.helps.contains(id) && !mentions(&turn.text, &candidate.text) {
+            } else if observed.helps.contains(id) && !mentions(&turn.text(), &candidate.text) {
                 Effect::Helps
             } else {
                 continue;
@@ -207,7 +207,7 @@ fn mentions(message: &str, fact: &str) -> bool {
             .filter(|word| {
                 !["user", "their", "they", "with", "from", "that", "have"].contains(word)
             })
-            .map(crate::index::stem)
+            .map(crate::history::stem)
             .collect()
     };
     !words(message).is_disjoint(&words(fact))

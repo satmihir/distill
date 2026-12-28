@@ -5,13 +5,7 @@ use distill::{
 const DAY: i64 = 86_400_000;
 
 fn turn(id: &str, session: &str, day: i64, text: &str) -> Turn {
-    Turn {
-        id: id.into(),
-        session: session.into(),
-        role: Role::User,
-        at_ms: day * DAY,
-        text: text.into(),
-    }
+    Turn::said(id, session, Role::User, day * DAY, text)
 }
 
 /// Candidate has a fact supported on `days` and helpful in chats on the days in `helped`.

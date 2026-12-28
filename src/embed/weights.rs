@@ -64,15 +64,6 @@ impl Weights {
         let tensor = self.tensors.get(name);
         tensor.map_or(0, |tensor| tensor.shape.first().copied().unwrap_or(0))
     }
-
-    /// Id tells models apart by their numbers. It is FNV-1a over eight bytes at a time.
-    pub fn id(&self) -> u64 {
-        self.data
-            .chunks_exact(8)
-            .fold(0xcbf2_9ce4_8422_2325, |id, bytes| {
-                (id ^ u64::from_le_bytes(bytes.try_into().unwrap())).wrapping_mul(0x100_0000_01b3)
-            })
-    }
 }
 
 fn damaged(reason: impl std::fmt::Display) -> Error {
