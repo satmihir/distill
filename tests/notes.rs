@@ -1,4 +1,4 @@
-use distill::{Embedder, Error, History, Note, Notes, Reading, Role, Search, Turn};
+use distill::{Error, History, Note, Notes, Reading, Role, Search, Turn};
 use std::fs;
 use std::path::Path;
 
@@ -9,20 +9,27 @@ const HOUR: i64 = 3_600_000;
 const LATE: i64 = 1_000 * DAY;
 
 fn user(id: &str, session: &str, at_ms: i64, text: &str) -> Turn {
-    Turn {
-        id: id.into(),
-        session: session.into(),
-        role: Role::User,
-        at_ms,
-        text: text.into(),
-    }
+    Turn::said(id, session, Role::User, at_ms, text)
 }
 
 fn assistant(id: &str, session: &str, at_ms: i64, text: &str) -> Turn {
-    Turn {
-        role: Role::Assistant,
-        ..user(id, session, at_ms, text)
-    }
+    Turn::said(id, session, Role::Assistant, at_ms, text)
+}
+
+/// Embed stands in for a model: texts that share words get vectors that are near each other.
+fn embed(texts: &[&str]) -> Vec<Vec<f32>> {
+    let vector = |text: &&str| {
+        let mut vector = vec![0.0; 384];
+        let lower = text.to_lowercase();
+        for word in lower.split(|c: char| !c.is_alphanumeric()) {
+            let hash = word
+                .bytes()
+                .fold(5381usize, |h, b| h.wrapping_mul(33) ^ b as usize);
+            vector[hash % 384] += 1.0;
+        }
+        vector
+    };
+    texts.iter().map(vector).collect()
 }
 
 /// Memory is a history and what was noted of it.
@@ -36,7 +43,7 @@ impl Memory {
     fn new(turns: &[Turn]) -> Memory {
         let dir = tempfile::tempdir().unwrap();
         let mut history = History::open(dir.path().join("history")).unwrap();
-        history.add(turns).unwrap();
+        history.store(turns, &mut embed).unwrap();
         let notes = Notes::open(dir.path().join("notes")).unwrap();
         Memory {
             dir,
@@ -47,7 +54,9 @@ impl Memory {
 
     fn next(&mut self) -> Option<Reading> {
         let day = |at_ms| format!("day {}", at_ms / DAY);
-        self.notes.next(&self.history, LATE, day).unwrap()
+        self.notes
+            .next(&self.history, LATE, day, &mut embed)
+            .unwrap()
     }
 
     /// Read has a model answer the next reading with `reply`.
@@ -85,11 +94,11 @@ fn mentions(dir: &Path, word: &str) -> bool {
 fn all(query: &str) -> Search<'_> {
     Search {
         query,
-        meaning: None,
         since_ms: None,
         until_ms: None,
         except: None,
-        limit: 10,
+        hits: 10,
+        room: usize::MAX,
     }
 }
 
@@ -133,7 +142,7 @@ fn quiet_chats_are_read_once_and_the_oldest_first() {
     memory.notes = Notes::open(folder).unwrap();
     assert!(memory.next().is_none());
     let later = user("b2", "b", 9 * DAY, "third");
-    memory.history.add(&[later]).unwrap();
+    memory.history.store(&[later], &mut embed).unwrap();
     assert_eq!(asked(&memory.next().unwrap()), ["second", "third"]);
 }
 
@@ -211,12 +220,13 @@ fn notes_gather_by_topic_and_are_corrected() {
     assert_eq!(turns_of(&notes[1]), ["1", "2"]);
 
     // What was replaced is found no more.
+    let current: Vec<String> = notes.into_iter().map(|note| note.id).collect();
     let mut found = |search: &Search| -> Vec<String> {
-        let notes = memory.notes.search(search).unwrap();
+        let notes = memory.notes.search(search, &mut embed).unwrap();
         notes.into_iter().map(|note| note.id).collect()
     };
-    assert!(found(&all("Oslo")).is_empty());
-    assert_eq!(found(&all("who listens to Opeth")), ["n3"]);
+    assert!(found(&all("Oslo")).iter().all(|id| current.contains(id)));
+    assert_eq!(found(&all("who listens to Opeth"))[0], "n3");
     let recent = Search {
         since_ms: Some(3 * DAY),
         ..all("Mastodon Bergen")
@@ -226,7 +236,8 @@ fn notes_gather_by_topic_and_are_corrected() {
         except: Some("b"),
         ..all("Mastodon Opeth")
     };
-    assert_eq!(found(&elsewhere), ["n1"]);
+    // The note that rests on that session alone is left out, and the one with the words is first.
+    assert_eq!(found(&elsewhere), ["n1", "n4"]);
 }
 
 #[test]
@@ -280,7 +291,7 @@ fn an_answer_that_is_not_notes_leaves_the_chat_unread() {
 fn a_model_changes_only_notes_it_was_shown() {
     let mut memory = moved();
     let later = user("4", "c", 5 * DAY, "Hello again");
-    memory.history.add(&[later]).unwrap();
+    memory.history.store(&[later], &mut embed).unwrap();
     // The first note was replaced, so it was not shown.
     memory.read(
         r#"{"notes":[{"note":"Says hello.","topic":"Talk","from":[1],"replaces":["n1","n9"]}],
@@ -330,7 +341,7 @@ fn forgetting_a_message_removes_its_notes_and_brings_back_what_they_replaced() {
 
     // The subject is not barred: what is said of it later is noted.
     let later = user("4", "c", 5 * DAY, "Bergen is lovely");
-    memory.history.add(&[later]).unwrap();
+    memory.history.store(&[later], &mut embed).unwrap();
     memory.read(r#"{"notes":[{"note":"Finds Bergen lovely.","topic":"Home","from":[1]}]}"#);
     assert_eq!(memory.texts()[0], "Finds Bergen lovely.");
 }
@@ -380,7 +391,7 @@ fn what_is_forgotten_while_a_model_reads_is_not_noted() {
     // The message behind a note that the model was shown.
     let mut memory = moved();
     let later = user("4", "c", 5 * DAY, "Bergen again");
-    memory.history.add(&[later]).unwrap();
+    memory.history.store(&[later], &mut embed).unwrap();
     let reading = memory.next().unwrap();
     assert!(reading.question.contains("Moved from Oslo to Bergen."));
     memory.forget("2");
@@ -403,21 +414,15 @@ fn a_wrong_note_goes_with_those_it_replaced_and_stays_away() {
 }
 
 #[test]
-fn notes_are_found_by_meaning() {
-    let model = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/model");
-    let embedder = Embedder::open(model).unwrap();
+fn notes_are_found_by_what_they_say_in_other_words() {
     let mut memory = Memory::new(&[user("1", "a", DAY, "My tomatoes have blight")]);
     memory.read(
         r#"{"notes":[{"note":"My tomatoes have blight again","topic":"Garden","from":[1]},
                      {"note":"We saw the band last night","topic":"Music","from":[1]}]}"#,
     );
-    memory.notes.embed(&embedder).unwrap();
-    let meaning = embedder.vector("We saw the band last night!");
-    let search = Search {
-        meaning: Some(&meaning),
-        ..all("")
-    };
-    assert_eq!(memory.notes.search(&search).unwrap()[0].topic, "Music");
+    let search = all("Which band did we see that night?");
+    let found = memory.notes.search(&search, &mut embed).unwrap();
+    assert_eq!(found[0].topic, "Music");
 }
 
 #[test]
@@ -436,10 +441,16 @@ fn opening_finishes_what_was_cut_short() {
     drop(memory.notes);
     fs::remove_dir_all(folder.join("search")).unwrap();
     fs::write(folder.join("notes.json"), older).unwrap();
-    drop(Notes::open(&folder).unwrap());
+    // A search puts the notes back into what is searched.
+    let mut notes = Notes::open(&folder).unwrap();
+    notes.search(&all("Oslo"), &mut embed).unwrap();
+    drop(notes);
     assert!(mentions(&folder.join("search"), "bergen"));
     fs::write(folder.join("notes.json"), newer).unwrap();
     memory.notes = Notes::open(&folder).unwrap();
     assert!(!memory.mentions("bergen"));
-    assert_eq!(memory.notes.search(&all("Oslo")).unwrap().len(), 1);
+    assert_eq!(
+        memory.notes.search(&all("Oslo"), &mut embed).unwrap().len(),
+        1
+    );
 }

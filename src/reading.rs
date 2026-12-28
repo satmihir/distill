@@ -1,6 +1,6 @@
 use crate::candidates::answer;
 use crate::error::Error;
-use crate::history::{History, Role, Search, Turn};
+use crate::history::{Embed, Form, History, Role, Search, Turn};
 use crate::notes::{Note, Notes, Said, Stored};
 use crate::pinned::checked;
 use serde::Deserialize;
@@ -86,24 +86,29 @@ struct Again {
 
 impl Notes {
     /// Next gives the oldest stretch that was not read, of the sessions that have gone quiet.
-    /// `day` writes the day of a time where the user is.
+    /// `day` writes the day of a time where the user is. The notes shown with it are found with
+    /// the caller's embedding model.
     pub fn next(
         &mut self,
         history: &History,
         now_ms: i64,
         day: impl Fn(i64) -> String,
+        embed: Embed,
     ) -> Result<Option<Reading>, Error> {
-        let stretches = history.last.keys();
-        let stretches = stretches.filter_map(|session| self.stretch(history, session, now_ms));
-        let oldest = stretches.min_by_key(|lines| (history.entries[lines[0]].at_ms, lines[0]));
+        // Notes are made of what was said, not of tool calls and their output.
+        let spoken = |turn: &&Turn| {
+            matches!(turn.role, Role::User | Role::Assistant) && !said_text(turn).is_empty()
+        };
+        let said: Vec<&Turn> = history.turns().filter(spoken).collect();
+        let sessions: HashSet<&str> = said.iter().map(|turn| turn.session.as_str()).collect();
+        let stretches = sessions.into_iter();
+        let stretches = stretches.filter_map(|session| self.stretch(&said, session, now_ms));
+        let oldest = stretches.min_by_key(|lines| (said[lines[0]].at_ms, lines[0]));
         let Some(lines) = oldest else {
             return Ok(None);
         };
-        let turns = lines
-            .iter()
-            .map(|line| history.read(&history.entries[*line]));
-        let turns = turns.collect::<Result<Vec<Turn>, Error>>()?;
-        let related = self.related(history, &lines, &turns)?;
+        let turns: Vec<Turn> = lines.iter().map(|line| said[*line].clone()).collect();
+        let related = self.related(&turns, embed)?;
         let topics: Vec<String> = self.topics().into_iter().map(|topic| topic.name).collect();
         let notes: Vec<_> = related
             .iter()
@@ -158,26 +163,24 @@ impl Notes {
         self.save(stored)
     }
 
-    /// Stretch gives the lines of the first turns to read in a session, if it has any and is quiet.
-    fn stretch(&self, history: &History, session: &str, now_ms: i64) -> Option<Vec<usize>> {
-        let at_ms = |line: usize| history.entries[line].at_ms;
-        let lines = history.lines_of(session);
+    /// Stretch gives where in `said` the first turns to read of a session are, if it has any and
+    /// is quiet.
+    fn stretch(&self, said: &[&Turn], session: &str, now_ms: i64) -> Option<Vec<usize>> {
+        let at_ms = |line: usize| said[line].at_ms;
+        let lines: Vec<usize> = (0..said.len())
+            .filter(|line| said[*line].session == session)
+            .collect();
         if at_ms(*lines.last()?) > now_ms - QUIET_MS {
             return None;
         }
         let read = self.stored.read.get(session).copied().unwrap_or(i64::MIN);
-        let again: HashSet<usize> = self
-            .stored
-            .unread
-            .iter()
-            .filter_map(|id| history.by_id.get(id).copied())
-            .collect();
+        let again = |line: usize| self.stored.unread.contains(&said[line].id);
         let mut stretch: Vec<usize> = Vec::new();
         let mut bytes = 0;
         for line in lines
             .iter()
             .copied()
-            .filter(|line| at_ms(*line) > read || again.contains(line))
+            .filter(|line| at_ms(*line) > read || again(*line))
         {
             if let Some(last) = stretch.last().map(|last| at_ms(*last)) {
                 // Turns of one moment stay together, as `read` cannot tell them apart.
@@ -185,7 +188,7 @@ impl Notes {
                     break;
                 }
             }
-            bytes += history.entries[line].bytes.min(USER);
+            bytes += said_text(said[line]).len().min(USER);
             stretch.push(line);
         }
         // "Yes, that one" says nothing without what came before it.
@@ -199,25 +202,18 @@ impl Notes {
     }
 
     /// Related gives the notes nearest to what the user said in a stretch, then the latest.
-    fn related(
-        &mut self,
-        history: &History,
-        lines: &[usize],
-        turns: &[Turn],
-    ) -> Result<Vec<Note>, Error> {
+    fn related(&mut self, turns: &[Turn], embed: Embed) -> Result<Vec<Note>, Error> {
         let mut near: Vec<(usize, Note)> = Vec::new();
-        for (line, turn) in lines.iter().zip(turns) {
-            if turn.role != Role::User {
-                continue;
-            }
-            let found = self.search(&Search {
+        for turn in turns.iter().filter(|turn| turn.role == Role::User) {
+            let search = Search {
                 query: &shortened(turn),
-                meaning: history.vectors.get(*line).as_ref(),
                 since_ms: None,
                 until_ms: None,
                 except: None,
-                limit: RELATED,
-            })?;
+                hits: RELATED,
+                room: usize::MAX,
+            };
+            let found = self.search(&search, &mut *embed)?;
             near.extend(found.into_iter().enumerate());
         }
         near.sort_by_key(|(rank, _)| *rank);
@@ -305,7 +301,14 @@ fn said(turn: &Turn) -> Said {
 fn shortened(turn: &Turn) -> String {
     let most = match turn.role {
         Role::User => USER,
-        Role::Assistant => ASSISTANT,
+        _ => ASSISTANT,
     };
-    turn.text.chars().take(most).collect()
+    said_text(turn).chars().take(most).collect()
+}
+
+/// Said_text is what a turn says to its reader, without thoughts, tool calls and their output.
+fn said_text(turn: &Turn) -> String {
+    let said = turn.parts.iter().filter(|part| part.form == Form::Said);
+    let texts: Vec<&str> = said.map(|part| part.text.as_str()).collect();
+    texts.join("\n")
 }

@@ -13,6 +13,8 @@ pub enum Error {
     Full(usize),
     /// Refused says what is wrong with the text.
     Refused(String),
+    /// Model says what a caller's model gave that cannot be used.
+    Model(String),
 }
 
 impl fmt::Display for Error {
@@ -27,6 +29,7 @@ impl fmt::Display for Error {
                  fact that matters less, or leave this one out."
             ),
             Error::Refused(reason) => f.write_str(reason),
+            Error::Model(reason) => write!(f, "memory: {reason}"),
         }
     }
 }
@@ -36,14 +39,5 @@ impl std::error::Error for Error {}
 impl From<std::io::Error> for Error {
     fn from(error: std::io::Error) -> Self {
         Error::Io(error)
-    }
-}
-
-impl From<crate::index::Error> for Error {
-    fn from(error: crate::index::Error) -> Self {
-        match error {
-            crate::index::Error::Io(error) => Error::Io(error),
-            other => Error::Store(other.to_string()),
-        }
     }
 }

@@ -5,7 +5,7 @@ working on and what you have decided.
 
 Distill is a Rust library. It makes no network requests: the program that uses it offers the tools
 to its model and puts the facts in front of each conversation. The one model it can run itself is a
-small one that embeds text, so that history can be searched by meaning.
+small one that embeds text, which history needs to search by meaning.
 
 ## Pinned memory
 
@@ -33,69 +33,73 @@ a folder at a time, and it must not write from two threads at once.
 
 ## History
 
-History holds everything that was said, to be searched by its words and, with an embedding model, by
-its meaning.
-
-```rust
-let mut history = distill::History::open("history")?;
-history.add(&turns)?; // a turn that is there already is skipped
-let found = history.search(&distill::Search {
-    query: "which boat did we choose",
-    meaning: None,
-    since_ms: None,
-    until_ms: None,
-    except: Some("this conversation"),
-    limit: 10,
-})?;
-history.forget(&ids)?;
-```
-
-- **Ranking.** Turns are ranked by BM25 over stemmed words. A turn also gains from a match right
-  before or after it, and from being said by the one the question asks about.
-- **Forgetting is real.** A forgotten turn's words are overwritten in the log and leave the index
-  files, and its vector is overwritten too. Only its ID is kept, so that adding it again does
-  nothing. Copies made by backups or by the disk itself are out of reach.
-- **The log is the truth.** `turns.jsonl` has a line for each turn, and the index is made again from
-  it if the two disagree. One process at a time can have a history open.
-
-### By meaning
+History holds everything that was said, chats and agent work alike, and gives back what bears on a
+question within the room you have for it.
 
 ```rust
 let embedder = distill::Embedder::open("bge-small-en-v1.5")?;
-for turn in history.unembedded(&embedder, 100)? {
-    history.embed(&turn.id, &embedder.vector(&turn.text))?;
-}
-let meaning = embedder.vector("We went with the smaller boat");
-let search = distill::Search { meaning: Some(&meaning), ..search };
+let mut embed = |texts: &[&str]| embedder.vectors(texts);
+
+let mut history = distill::History::open("history")?;
+history.store(&turns, &mut embed)?; // a turn that is there already is skipped
+let found = history.search(
+    &distill::Search {
+        query: "which boat did we choose",
+        since_ms: None,
+        until_ms: None,
+        except: Some("this conversation"),
+        hits: 20,
+        room: 4_000, // tokens, of the text that comes back
+    },
+    &mut embed,
+    None, // or a model that scores texts against the query
+)?;
+history.forget(&ids)?;
 ```
+
+- **A turn has parts.** What was said, what the assistant thought, a tool call and its output are
+  parts of one turn, each with its form. A chat message is one part: `Turn::said`. Thoughts and tool
+  output are searched too, and count for less than what was said.
+- **Ranking** joins nearness in meaning with BM25 over stemmed words, passage by passage, so a long
+  turn is found by the part of it that answers. Exact names, paths and numbers from the question
+  count for more. A turn gains from a match right beside it, and in a chat what the user said counts
+  for more than a long reply.
+- **What comes back fits the room.** A turn is shown whole if it fits, and otherwise as the piece of
+  it that matched. For agent work a hit brings the prompt that opened its exchange, the assistant's
+  last answer in it and the next prompt, as `near`, so that a tool output is read with what it was
+  for.
+- **Embedding is yours to run.** `store` and `search` take a function that embeds texts into 384
+  numbers; `Embedder::vectors` is one. `History::prepare` embeds without a History, so a program can
+  keep searching meanwhile, and `keep` adds what was prepared.
+- **Forgetting is real.** The file is written again without a forgotten turn's words and vectors.
+  Only its ID is kept, so that storing it again does nothing. Copies made by backups or by the disk
+  itself are out of reach.
+- **One file.** `memory.log` holds the turns and their vectors, and is read into memory when the
+  history is opened: about 2 KB a passage. One process at a time can have a history open.
+
+### The embedding model
 
 - **The model** is a BERT in a folder with its `config.json`, `tokenizer.json` and
   `model.safetensors`. It was tried with
   [bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5), which is 133 MB and reads
   English. Distill runs it itself, on one processor core, and needs AVX2 and FMA on x86-64.
-- **Time.** On a Core i9-13900 a sentence takes 10 to 20 ms and a long message up to 0.4 seconds.
-  Embed in the background, and hold no lock on the history while you do.
-- **Ranking** then goes by nearness first and words second.
-- **What to search for.** The model is small, and a question is seldom near the remark that answers
-  it. Search for what somebody might have said instead: not "What are my favorite bands?" but "I got
-  tickets to see them live".
-- **Vectors** take 1.5 KB a turn, in the file `vectors` and in memory. Every search compares all of
-  them, which takes well under a millisecond for 6,000 turns. Opening the history with another model
-  makes them again.
+- **Time.** On a Core i9-13900 a sentence takes 10 to 20 ms and a long passage up to 0.4 seconds, so
+  storing takes far longer than searching. Any other model that gives 384 numbers a text will do,
+  such as the same one on a graphics card.
 
 ### How well it finds things
 
-On the 470 questions of LongMemEval_S that have an answer, this is how often all the evidence was
-among the best turns that fit a budget of tokens:
+Measured with bge-small-en-v1.5 and no model scoring the results. The answers were written by one
+model from what a search gave back and graded by another with each benchmark's own instructions.
 
-| | 1,000 | 2,000 | 4,000 | 8,000 | 16,000 |
-|---|---|---|---|---|---|
-| Words | 80.6% | 87.9% | 93.2% | 96.4% | 97.7% |
-| Words and meaning | 87.0% | 94.0% | 97.2% | 98.9% | 100.0% |
+| Benchmark | Room | Result |
+|---|---|---|
+| LongMemEval_S, 500 questions | 16,000 tokens | 482 answered right |
+| LoCoMo, 1,540 questions | 4,000 tokens | 90.7% answered right |
+| BEAM, conversations of 1 million tokens | 16,000 tokens | 0.575 |
+| BEAM, conversations of 10 million tokens | 16,000 tokens | 0.529 |
 
-The weights for words were chosen on half of these questions, and those for meaning on all of them.
-Chosen on one half and measured on the other, the average came out 0.3 points lower.
-`examples/longmemeval.rs` measures both.
+`examples/longmemeval.rs` measures how often a search shows all the evidence for a question.
 
 ## Evidence for a pin
 
@@ -116,24 +120,27 @@ conversation has been quiet for 30 minutes.
 
 ```rust
 let mut notes = distill::Notes::open("notes")?;
-while let Some(reading) = notes.next(&history, now_ms, day)? {
+while let Some(reading) = notes.next(&history, now_ms, day, &mut embed)? {
     let reply = ask(distill::READ, &reading.question)?; // your model, without tools
     notes.apply(&reading, &reply, &history)?;
 }
 let topics = notes.topics();
-let found = notes.search(&search)?;
+let found = notes.search(&search, &mut embed)?;
 ```
 
 - **What the code makes sure of.** A note rests on at least one turn of the user, so a reply alone
   never becomes one. Text with something shaped like a key or token is not kept. The rest, such as
   leaving out what the user pasted, is up to the model and its instructions.
+- **Only what was said is read.** Thoughts, tool calls and their output are left out, and so are
+  turns of tools and of the system.
 - **Notes change.** A note can replace others, to correct them or to say them in one sentence. A turn
   that says a note again is added to it.
 - **Forgetting reaches notes.** Call `Notes::forget` after `History::forget`. Every note worded after
   a forgotten turn goes, a note it had replaced returns, and other turns it rested on are read
   again. What a model was shown while something in it was forgotten is not kept.
 - **A wrong note** is taken out with `remove`, and what was said stays.
-- **By meaning.** `Notes::embed` makes the vectors that notes lack, 10 to 20 ms each.
+- **Search** is that of history, over the notes that hold. It embeds the notes it has not seen, 10
+  to 20 ms each.
 - **The file** `notes.json` is the truth, and `search` beside it is made from it. To have everything
   read anew, delete the folder.
 
