@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
+    <img src="docs/logo.svg" alt="Distill's logo: a lowercase d that is also a flask, with a drop falling from its neck" width="160">
+  </picture>
+</p>
+
 # Distill
 
 **Memory for AI assistants.**
