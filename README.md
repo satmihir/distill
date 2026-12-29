@@ -1,39 +1,62 @@
 # Distill
 
-Memory for AI assistants. A new conversation should already know who you are, what you are
-working on and what you have decided.
+**Memory for AI assistants.** Your assistant has talked with you a thousand times, and met you for
+the first time in each one. Distill is the part that remembers.
 
-Distill is a Rust library. It makes no network requests: the program that uses it offers the tools
-to its model and puts the facts in front of each conversation. The one model it can run itself is a
-small one that embeds text, which history needs to search by meaning.
+In March:
 
-- [Pinned memory](#pinned-memory): the few facts that go into every conversation.
-- [History](#history): everything that was said, searched by meaning and by words together.
-- [Evidence for a pin](#evidence-for-a-pin): facts given away in passing, weighed before they are pinned.
-- [Notes](#notes): what a model gathered, by topic, from past conversations.
+> **You:** Let's take the catamaran. The other one leans so much my mother won't set foot on it.
+
+In August, in a conversation that has never heard of boats:
+
+> **You:** Which boat did we choose?
+>
+> **Assistant:** The catamaran. The other one leaned too much for your mother.
+
+August never saw March. It asked, and was handed the one remark that mattered out of everything
+you ever said.
+
+## Four kinds of memory
+
+| | What it holds | Think of it as |
+|---|---|---|
+| [Pinned memory](#pinned-memory) | The few facts that go into every conversation | The note taped to the monitor |
+| [History](#history) | Everything that was said, searched by meaning and by words together | The diary that never skipped a day |
+| [Evidence for a pin](#evidence-for-a-pin) | Facts given away in passing, weighed before they are pinned | The hunch you have not said out loud yet |
+| [Notes](#notes) | What a model gathered, by topic, from past conversations | The notebook, written up once things go quiet |
+
+Distill is a Rust library, and a quiet one. There is no server, no account and no database to
+run, and it makes no network requests: the program that uses it offers the tools to its model and
+puts the facts in front of each conversation. The one model it can run itself is a small one that
+embeds text, which history needs to search by meaning.
 
 ## How well it finds things
 
-A model answered from what a search of history showed it, on three public benchmarks:
+Finding one remark in a year of talk is the whole job, so that is what we measured. On three
+public benchmarks a model answers questions about a long conversation it is not allowed to read.
+It gets only what a search of history hands it.
 
 | Benchmark | Shown to the model | Result |
 |---|---|---|
 | LongMemEval_S, 500 questions | 16,000 tokens | 482 right (96.4%) |
 | LoCoMo, 1,540 questions | 4,000 tokens | 1,397 right (90.7%) |
-| BEAM, conversations of 1 million tokens | 16,000 tokens | 0.575 to 0.705, by answering prompt |
-| BEAM, conversations of 10 million tokens | 16,000 tokens | 0.529 to 0.658, by answering prompt |
+| BEAM, conversations of 1 million tokens | 16,000 tokens, or 1.6% of the conversation | 0.575 to 0.705, by answering prompt |
+| BEAM, conversations of 10 million tokens | 16,000 tokens, or 0.16% | 0.529 to 0.658, by answering prompt |
 
-That is with a 133 MB embedding model and nothing else: no reranker, and no language model at
-work when things are stored or searched. The answers were written by GPT-6.1 Sol and graded by
+The last row is the hard one. Ten million tokens is roughly *War and Peace* a dozen times over,
+and the model is shown one part in 625 of it.
+
+All of this is with a 133 MB embedding model and nothing else: no reranker, and no language model
+at work when things are stored or searched. The answers were written by GPT-6.1 Sol and graded by
 Claude Opus 5.6 with each benchmark's own judge prompt.
 
-[bench/](bench/README.md) has every number, the models and prompts behind it, every answer and
-grade, and the scripts to run it all again.
+Do not take our word for it. [bench/](bench/README.md) has every number, the models and prompts
+behind it, every answer and grade, and the scripts to run it all again.
 
 ## Pinned memory
 
-Pinned memory is a short list of facts that go into every conversation. The model saves to it
-with a `remember` tool.
+Pinned memory is the note taped to the monitor: a short list of facts that go into every
+conversation. The model saves to it with a `remember` tool.
 
 ```rust
 let pinned = distill::Pinned::new("memory");
@@ -42,12 +65,13 @@ let context = pinned.context()?; // put this ahead of the user's first message
 pinned.undo(&saved.fact.id)?;
 ```
 
-- **The bar is high.** All facts together take at most 4,096 bytes, and one takes at most 400. When
-  the list is full, a new fact has to replace an old one.
+- **The bar is high.** A monitor has only so much room. All facts together take at most 4,096
+  bytes, and one takes at most 400. When the list is full, a new fact has to replace an old one.
 - **Facts change.** A new fact can name the one it replaces. Every fact has the date it was saved.
 - **You stay in control.** Facts can be listed, edited and removed, and the last save undone.
   Removing a fact also removes the one it replaced.
-- **Credentials are refused.** Text with something shaped like a key or token is not saved.
+- **Credentials are refused.** Text with something shaped like a key or token is not saved,
+  however sure the model is that you would want it.
 
 `REMEMBER` and `remember_schema` describe the tool to a model, so every program states the same bar.
 
@@ -56,8 +80,8 @@ a folder at a time, and it must not write from two threads at once.
 
 ## History
 
-History holds everything that was said, chats and agent work alike, and gives back what bears on a
-question within the room you have for it.
+History is the diary. It holds everything that was said, chats and agent work alike, and gives
+back what bears on a question within the room you have for it.
 
 ```rust
 let embedder = distill::Embedder::open("bge-small-en-v1.5")?;
@@ -94,9 +118,9 @@ history.forget(&ids)?;
 - **Embedding is yours to run.** `store` and `search` take a function that embeds texts into 384
   numbers; `Embedder::vectors` is one. `History::prepare` embeds without a History, so a program can
   keep searching meanwhile, and `keep` adds what was prepared.
-- **Forgetting is real.** The file is written again without a forgotten turn's words and vectors.
-  Only its ID is kept, so that storing it again does nothing. Copies made by backups or by the disk
-  itself are out of reach.
+- **Forgetting is real.** Not hidden, not marked as deleted: the file is written again without a
+  forgotten turn's words and vectors. Only its ID is kept, so that storing it again does nothing.
+  Copies made by backups or by the disk itself are out of reach.
 - **One file.** `memory.log` holds the turns and their vectors, and is read into memory when the
   history is opened: about 2 KB a passage. One process at a time can have a history open.
 
@@ -112,8 +136,9 @@ history.forget(&ids)?;
 
 ## Evidence for a pin
 
-Some facts are never announced, only given away in passing. A candidate is such a fact with its
-evidence: each turn that supported it, contradicted it, or would have been answered better with it.
+Some facts are never announced, only given away in passing. Nobody says "for the record, I am a
+vegetarian". They just keep ordering the lentils. A candidate is such a fact with its evidence: each
+turn that supported it, contradicted it, or would have been answered better with it.
 
 `OBSERVE` instructs a small model to read one message. Send it `Candidates::question` and give its
 reply to `Candidates::observe`. A `Scorer` then turns a candidate's evidence into a probability that
@@ -125,7 +150,7 @@ been tested on real conversations yet: show what they would pin before you let t
 
 Search finds what one or two turns say. "What are my hobbies?" is spread over many conversations, so
 notes gather it: short sentences by topic, each with the turns it rests on. A model writes them once a
-conversation has been quiet for 30 minutes.
+conversation has been quiet for 30 minutes, the way minutes get written after the meeting.
 
 ```rust
 let mut notes = distill::Notes::open("notes")?;
@@ -161,4 +186,5 @@ How good the notes are depends on the model, and has not been measured yet.
 cargo fmt --check && cargo test --locked
 ```
 
-The tests run offline. `tests/model` is a tiny model with random weights.
+The tests run offline. `tests/model` is a tiny model with random weights: it understands nothing,
+and the tests ask only that its arithmetic comes out right.
