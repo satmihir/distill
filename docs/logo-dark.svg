@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Distill">
+  <clipPath id="bowl">
+    <path clip-rule="evenodd" d="M0 0h512v512H0zM208 225a82 88 0 1 0 0 176a82 88 0 1 0 0-176z"/>
+  </clipPath>
+  <g fill="#ece6fb" clip-path="url(#bowl)">
+    <ellipse cx="207" cy="312" rx="125" ry="131"/>
+    <path d="M275 312V146C275 52 408 44 430 176a11.2 11.2 0 0 1-22 4C394 116 332 104 332 156V312L326 350H275z"/>
+  </g>
+  <g fill="#8f6dff">
+    <path d="M419 206c-9 14-25 33-25 48a25 25 0 0 0 50 0c0-15-16-34-25-48z"/>
+    <circle cx="238" cy="262" r="13"/>
+    <circle cx="223" cy="304" r="21"/>
+    <circle cx="180" cy="350" r="31"/>
+  </g>
+</svg>
