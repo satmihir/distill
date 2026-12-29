@@ -1,62 +1,68 @@
 # Distill
 
-**Memory for AI assistants.** Your assistant has talked with you a thousand times, and met you for
-the first time in each one. Distill is the part that remembers.
+**Memory for AI assistants.**
 
-In March:
+Every new chat with an AI assistant starts the same way: it has no idea who you are. So you
+explain your project again, say again that you prefer Rust, and paste in again what you decided
+last week. Distill is a Rust library that gives an assistant a memory, so that you say things once.
 
-> **You:** Let's take the catamaran. The other one leans so much my mother won't set foot on it.
+Without memory:
 
-In August, in a conversation that has never heard of boats:
-
-> **You:** Which boat did we choose?
+> **You:** What did I get my dad for his birthday last year?
 >
-> **Assistant:** The catamaran. The other one leaned too much for your mother.
+> **Assistant:** I don't have any record of that. Could you tell me more?
 
-August never saw March. It asked, and was handed the one remark that mattered out of everything
-you ever said.
+With Distill:
 
-## Four kinds of memory
+> **You:** What did I get my dad for his birthday last year?
+>
+> **Assistant:** A pizza oven, in March. In June you told me he had used it twice, so maybe not
+> another appliance.
 
-| | What it holds | Think of it as |
+Distill kept both conversations. A year later it found the two messages that answer the question,
+and gave them to the assistant.
+
+## What it remembers
+
+| | What it is | For example |
 |---|---|---|
-| [Pinned memory](#pinned-memory) | The few facts that go into every conversation | The note taped to the monitor |
-| [History](#history) | Everything that was said, searched by meaning and by words together | The diary that never skipped a day |
-| [Evidence for a pin](#evidence-for-a-pin) | Facts given away in passing, weighed before they are pinned | The hunch you have not said out loud yet |
-| [Notes](#notes) | What a model gathered, by topic, from past conversations | The notebook, written up once things go quiet |
+| [Pinned memory](#pinned-memory) | A short list of facts the assistant sees in every conversation | "Prefers Rust for new services." |
+| [History](#history) | Everything that was ever said, which the assistant can search | "What did I get my dad last year?" finds the message from March |
+| [Evidence for a pin](#evidence-for-a-pin) | Things you never said outright but keep showing | You ordered the lentils five times, so you may be a vegetarian |
+| [Notes](#notes) | Short summaries by topic, written by a model after a conversation ends | "Hobbies: sailing, baking bread." |
 
-Distill is a Rust library, and a quiet one. There is no server, no account and no database to
-run, and it makes no network requests: the program that uses it offers the tools to its model and
-puts the facts in front of each conversation. The one model it can run itself is a small one that
-embeds text, which history needs to search by meaning.
+There is no server to run, no account and no database. Distill is a library that keeps a few
+files in a folder and makes no network requests. Your program gives its model the tools to save
+and search, and puts what Distill finds in front of each conversation. The one model Distill can
+run itself is a small one that embeds text, which history needs to search by meaning.
 
 ## How well it finds things
 
-Finding one remark in a year of talk is the whole job, so that is what we measured. On three
-public benchmarks a model answers questions about a long conversation it is not allowed to read.
-It gets only what a search of history hands it.
+We tested it on three public benchmarks. Each one works like an exam on a very long
+conversation: a model is asked questions about it, but may read only the few pages that Distill's
+search picks out.
 
 | Benchmark | Shown to the model | Result |
 |---|---|---|
 | LongMemEval_S, 500 questions | 16,000 tokens | 482 right (96.4%) |
 | LoCoMo, 1,540 questions | 4,000 tokens | 1,397 right (90.7%) |
-| BEAM, conversations of 1 million tokens | 16,000 tokens, or 1.6% of the conversation | 0.575 to 0.705, by answering prompt |
-| BEAM, conversations of 10 million tokens | 16,000 tokens, or 0.16% | 0.529 to 0.658, by answering prompt |
+| BEAM, conversations of 1 million tokens | 16,000 tokens, 1.6% of the conversation | 0.575 to 0.705 out of 1, by answering prompt |
+| BEAM, conversations of 10 million tokens | 16,000 tokens, 0.16% of the conversation | 0.529 to 0.658 out of 1, by answering prompt |
 
-The last row is the hard one. Ten million tokens is roughly *War and Peace* a dozen times over,
-and the model is shown one part in 625 of it.
+To give a sense of the last row: a conversation of ten million tokens is about as long as twelve
+copies of *War and Peace*, and the model gets to read about 25 pages of it.
 
 All of this is with a 133 MB embedding model and nothing else: no reranker, and no language model
 at work when things are stored or searched. The answers were written by GPT-6.1 Sol and graded by
 Claude Opus 5.6 with each benchmark's own judge prompt.
 
-Do not take our word for it. [bench/](bench/README.md) has every number, the models and prompts
+You can check all of it: [bench/](bench/README.md) has every number, the models and prompts
 behind it, every answer and grade, and the scripts to run it all again.
 
 ## Pinned memory
 
-Pinned memory is the note taped to the monitor: a short list of facts that go into every
-conversation. The model saves to it with a `remember` tool.
+Pinned memory is a short list of facts that go into every conversation. The model saves to it
+with a `remember` tool.
 
 ```rust
 let pinned = distill::Pinned::new("memory");
@@ -65,13 +71,12 @@ let context = pinned.context()?; // put this ahead of the user's first message
 pinned.undo(&saved.fact.id)?;
 ```
 
-- **The bar is high.** A monitor has only so much room. All facts together take at most 4,096
-  bytes, and one takes at most 400. When the list is full, a new fact has to replace an old one.
+- **The bar is high.** All facts together take at most 4,096 bytes, and one takes at most 400. When
+  the list is full, a new fact has to replace an old one.
 - **Facts change.** A new fact can name the one it replaces. Every fact has the date it was saved.
 - **You stay in control.** Facts can be listed, edited and removed, and the last save undone.
   Removing a fact also removes the one it replaced.
-- **Credentials are refused.** Text with something shaped like a key or token is not saved,
-  however sure the model is that you would want it.
+- **Credentials are refused.** Text with something shaped like a key or token is not saved.
 
 `REMEMBER` and `remember_schema` describe the tool to a model, so every program states the same bar.
 
@@ -80,8 +85,8 @@ a folder at a time, and it must not write from two threads at once.
 
 ## History
 
-History is the diary. It holds everything that was said, chats and agent work alike, and gives
-back what bears on a question within the room you have for it.
+History holds everything that was said, chats and agent work alike, and gives back what bears on a
+question within the room you have for it.
 
 ```rust
 let embedder = distill::Embedder::open("bge-small-en-v1.5")?;
@@ -91,7 +96,7 @@ let mut history = distill::History::open("history")?;
 history.store(&turns, &mut embed)?; // a turn that is there already is skipped
 let found = history.search(
     &distill::Search {
-        query: "which boat did we choose",
+        query: "what did I get my dad for his birthday",
         since_ms: None,
         until_ms: None,
         except: Some("this conversation"),
@@ -150,7 +155,7 @@ been tested on real conversations yet: show what they would pin before you let t
 
 Search finds what one or two turns say. "What are my hobbies?" is spread over many conversations, so
 notes gather it: short sentences by topic, each with the turns it rests on. A model writes them once a
-conversation has been quiet for 30 minutes, the way minutes get written after the meeting.
+conversation has been quiet for 30 minutes.
 
 ```rust
 let mut notes = distill::Notes::open("notes")?;
@@ -186,5 +191,4 @@ How good the notes are depends on the model, and has not been measured yet.
 cargo fmt --check && cargo test --locked
 ```
 
-The tests run offline. `tests/model` is a tiny model with random weights: it understands nothing,
-and the tests ask only that its arithmetic comes out right.
+The tests run offline. `tests/model` is a tiny model with random weights.
