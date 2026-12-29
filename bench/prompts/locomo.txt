@@ -1,0 +1,7 @@
+Below are parts of conversations between two people that took place over several sessions. Each session is given with its date and time.
+
+<context>
+
+Based on the above context, write an answer in the form of a short phrase for the following question. Answer with exact words from the context whenever possible. If the question asks when something happened, use the date of the session to answer with a date (for example, "yesterday" said in a session on 8 May 2023 is 7 May 2023).
+
+Question: <question> Short answer:

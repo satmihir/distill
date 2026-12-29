@@ -7,6 +7,29 @@ Distill is a Rust library. It makes no network requests: the program that uses i
 to its model and puts the facts in front of each conversation. The one model it can run itself is a
 small one that embeds text, which history needs to search by meaning.
 
+- [Pinned memory](#pinned-memory): the few facts that go into every conversation.
+- [History](#history): everything that was said, searched by meaning and by words together.
+- [Evidence for a pin](#evidence-for-a-pin): facts given away in passing, weighed before they are pinned.
+- [Notes](#notes): what a model gathered, by topic, from past conversations.
+
+## How well it finds things
+
+A model answered from what a search of history showed it, on three public benchmarks:
+
+| Benchmark | Shown to the model | Result |
+|---|---|---|
+| LongMemEval_S, 500 questions | 16,000 tokens | 482 right (96.4%) |
+| LoCoMo, 1,540 questions | 4,000 tokens | 1,397 right (90.7%) |
+| BEAM, conversations of 1 million tokens | 16,000 tokens | 0.575 to 0.705, by answering prompt |
+| BEAM, conversations of 10 million tokens | 16,000 tokens | 0.529 to 0.658, by answering prompt |
+
+That is with a 133 MB embedding model and nothing else: no reranker, and no language model at
+work when things are stored or searched. The answers were written by GPT-6.1 Sol and graded by
+Claude Opus 5.6 with each benchmark's own judge prompt.
+
+[bench/](bench/README.md) has every number, the models and prompts behind it, every answer and
+grade, and the scripts to run it all again.
+
 ## Pinned memory
 
 Pinned memory is a short list of facts that go into every conversation. The model saves to it
@@ -86,20 +109,6 @@ history.forget(&ids)?;
 - **Time.** On a Core i9-13900 a sentence takes 10 to 20 ms and a long passage up to 0.4 seconds, so
   storing takes far longer than searching. Any other model that gives 384 numbers a text will do,
   such as the same one on a graphics card.
-
-### How well it finds things
-
-Measured with bge-small-en-v1.5 and no model scoring the results. The answers were written by one
-model from what a search gave back and graded by another with each benchmark's own instructions.
-
-| Benchmark | Room | Result |
-|---|---|---|
-| LongMemEval_S, 500 questions | 16,000 tokens | 482 answered right |
-| LoCoMo, 1,540 questions | 4,000 tokens | 90.7% answered right |
-| BEAM, conversations of 1 million tokens | 16,000 tokens | 0.575 |
-| BEAM, conversations of 10 million tokens | 16,000 tokens | 0.529 |
-
-`examples/longmemeval.rs` measures how often a search shows all the evidence for a question.
 
 ## Evidence for a pin
 
